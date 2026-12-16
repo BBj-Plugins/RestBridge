@@ -1,0 +1,46 @@
+rem /**
+rem  * Authentication program for the RestBridge tests (REST_AUTHPGM).
+rem  *
+rem  * - Accepts every "Bearer rbtest-..." token. The RestBridge pools its workers
+rem  *   per credential, so every test that uses its own token gets its own workers.
+rem  * - AUTHENTICATION creates an application value for the session, as an application
+rem  *   like CarIT does (ses$ + "_RBTEST_APPVALUE").
+rem  * - ON_CLEANUP removes that value again and counts its calls per session in the
+rem  *   global namespace ("RBTEST_CLEANUP_" + ses$), so the tests can check that
+rem  *   it ran, and how often.
+rem  */
+
+AUTHENTICATION:
+    enter
+
+    if authtype$ = "BEARER" and pos("rbtest-" = auth$) = 1 then
+        authenticated = 1
+        user$ = "rbtest"
+        BBjAPI().getGlobalNamespace().setValue(ses$ + "_RBTEST_APPVALUE", "created in AUTHENTICATION")
+    endif
+
+    exit
+
+PRE_AUTHENTICATION:
+    enter
+
+    if auth$ = "" then
+        auth$ = str(request!.getHeader("authorization", err=*next))
+    endif
+
+    exit
+
+ON_REQUEST:
+    exit
+
+ON_CLEANUP:
+    enter
+
+    rbtestNs! = BBjAPI().getGlobalNamespace()
+    rbtestNs!.removeValue(ses$ + "_RBTEST_APPVALUE", err=*next)
+
+    rbtestCount = 0
+    rbtestCount = num(str(rbtestNs!.getValue("RBTEST_CLEANUP_" + ses$, err=*next)), err=*next)
+    rbtestNs!.setValue("RBTEST_CLEANUP_" + ses$, str(rbtestCount + 1))
+
+    exit

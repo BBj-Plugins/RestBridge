@@ -1,0 +1,62 @@
+use com.basiscomponents.db.DataRow
+use com.basiscomponents.db.ResultSet
+
+rem /**
+rem  * Test BC for the charset conversion of the request body and the response.
+rem  *
+rem  * write() stores the TEXT field it received in the global namespace under
+rem  * "RBTEST_ECHO_" + KEY, so a test can compare the text the BC got with the
+rem  * text it sent, independent of the response encoding. It also stores the
+rem  * server encoding (info(1,2)) under "RBTEST_ECHO_ENC_" + KEY.
+rem  *
+rem  * retrieve() returns one row with fixed texts, so a test can check that they
+rem  * arrive unchanged in the response:
+rem  * <ul>
+rem  *   <li>CP1252: "äöüÄÖÜß é € Á Í Ï Ð Ý", all in windows-1252. The UTF-8 bytes
+rem  *       of Á Í Ï Ð Ý contain 81, 8D, 8F, 90 and 9D, which windows-1252 cannot
+rem  *       decode.</li>
+rem  *   <li>UNICODE: "äöüÄÖÜß é Ł 中 😀", where Ł, 中 and 😀 are not in windows-1252.</li>
+rem  * </ul>
+rem  * The texts are built from their UTF-8 bytes, so the encoding of this source
+rem  * file does not matter.
+rem  */
+class public CharsetEchoBC
+
+    method public DataRow getAttributesRecord()
+        declare DataRow ar!
+        ar! = new DataRow()
+        ar!.setFieldValue("KEY", "")
+        ar!.setFieldValue("TEXT", "")
+        ar!.setFieldValue("CP1252", "")
+        ar!.setFieldValue("UNICODE", "")
+        methodret ar!
+    methodend
+
+    method public DataRow write(DataRow dr!)
+        declare String key!
+        declare String text!
+
+        key! = dr!.getFieldAsString("KEY")
+        text! = dr!.getFieldAsString("TEXT")
+        BBjAPI().getGlobalNamespace().setValue("RBTEST_ECHO_" + key!, text!)
+
+        rem the server encoding RestBridge.bbj converted the body into
+        BBjAPI().getGlobalNamespace().setValue("RBTEST_ECHO_ENC_" + key!, info(1,2))
+
+        methodret dr!
+    methodend
+
+    method public ResultSet retrieve()
+        declare ResultSet rs!
+        declare DataRow dr!
+
+        dr! = new DataRow()
+        dr!.setFieldValue("CP1252", new String(ath("C3A4C3B6C3BCC384C396C39CC39F20C3A920E282AC20C38120C38D20C38F20C39020C39D"), "UTF-8"))
+        dr!.setFieldValue("UNICODE", new String(ath("C3A4C3B6C3BCC384C396C39CC39F20C3A920C58120E4B8AD20F09F9880"), "UTF-8"))
+
+        rs! = new ResultSet()
+        rs!.add(dr!)
+        methodret rs!
+    methodend
+
+classend

@@ -25,6 +25,7 @@ use org.apache.http.client.utils.URIBuilder
 use com.basiscomponents.db.DataRow
 use com.basiscomponents.db.ResultSet
 
+use java.util.HashMap
 
 class public RestBridgeTestConfigurator
 
@@ -37,47 +38,116 @@ class public RestBridgeTestConfigurator
         
     methodend
 
+    rem /**
+    rem  * Sets up a test RestBridge with Basic authentication (authenticate.bbj,
+    rem  * admin/admin123) and the default servlet parameters.
+    rem  */
     method public void setupTestRestBridge()
+        #setupTestRestBridge(0, null())
+    methodend
+
+    rem /**
+    rem  * Sets up a test RestBridge with Basic authentication (authenticate.bbj,
+    rem  * admin/admin123).
+    rem  *
+    rem  * @param parameters! Servlet parameters to add or to override (may be null)
+    rem  */
+    method public void setupTestRestBridge(HashMap parameters!)
+        #setupTestRestBridge(0, parameters!)
+    methodend
+
+    rem /**
+    rem  * Sets up a test RestBridge with Basic authentication (authenticate.bbj,
+    rem  * admin/admin123) and one additional servlet parameter.
+    rem  *
+    rem  * @param name! The name of the servlet parameter to add or to override
+    rem  * @param value! The value of the servlet parameter
+    rem  */
+    method public void setupTestRestBridge(String name!, String value!)
+        declare HashMap parameters!
+
+        parameters! = new HashMap()
+        parameters!.put(name!, value!)
+        #setupTestRestBridge(0, parameters!)
+    methodend
+
+    rem /**
+    rem  * Sets up a test RestBridge with the default servlet parameters.
+    rem  *
+    rem  * @param tokenAuth! 1 for test/auth/TestAuthenticate.bbj ("Bearer rbtest-..."
+    rem  *                   tokens), 0 for Basic authentication (authenticate.bbj)
+    rem  */
+    method public void setupTestRestBridge(BBjNumber tokenAuth!)
+        #setupTestRestBridge(tokenAuth!, null())
+    methodend
+
+    rem /**
+    rem  * Sets up a test RestBridge. All other setupTestRestBridge methods call this one.
+    rem  *
+    rem  * With tokenAuth! = 1 the bridge uses the test authentication program
+    rem  * test/auth/TestAuthenticate.bbj, which accepts "Bearer rbtest-..." tokens,
+    rem  * and USE_GET_ALLOWED_FILTER=false. The RestBridge pools its workers per
+    rem  * credential, across all servlet mappings, so tests that use their own token
+    rem  * get their own workers.
+    rem  *
+    rem  * With tokenAuth! = 0 the bridge uses authenticate.bbj (Basic authentication,
+    rem  * admin/admin123) and USE_GET_ALLOWED_FILTER=true.
+    rem  *
+    rem  * @param tokenAuth! 1 for token authentication, 0 for Basic authentication
+    rem  * @param parameters! Servlet parameters to add or to override (may be null)
+    rem  */
+    method public void setupTestRestBridge(BBjNumber tokenAuth!, HashMap parameters!)
+        declare String path!
+        declare String directory!
+        declare File bcDir!
+        declare java.util.Iterator it!
+        declare String name!
+        declare java.util.LinkedHashMap params!
+
         admin! = BBJAPI().getAdmin(#username!, #password!)
         context! = admin!.getJettyServerConfig().getRootContextInfo()
-        
+
         path! = bbjapi().getFileSystem().resolvePath("RestBridge/RestBridge.bbj")
-        directory! = new File(path!).getParent()
+        directory! = new File(path!).getParent()        
         bcDir! = new File(directory!, "test/example-bcs/")
-        
+
         #mapping! = "/rest" + str(System.currentTimeMillis()) + "/"
-        
+
+        params! = new java.util.LinkedHashMap()
+        params!.put("REST_TIMEOUT", "100")
+        if tokenAuth! then
+            params!.put("REST_AUTHPGM", new File(directory!, "test/auth/TestAuthenticate.bbj").getAbsolutePath())
+            params!.put("USE_GET_ALLOWED_FILTER", "false")
+        else
+            params!.put("REST_AUTHPGM", new File(directory!, "authenticate.bbj").getAbsolutePath())
+            params!.put("USE_GET_ALLOWED_FILTER", "true")
+        endif
+        params!.put("REST_WD", bcDir!.getAbsolutePath())
+        params!.put("REST_PGM_SUFFIX", ".bbj")
+        params!.put("REST_ADAPTERPGM", new File(directory!, "RestBCAdapter.bbj").getAbsolutePath())
+        if parameters! <> null() then
+            params!.putAll(parameters!)
+        endif
+
         config! = context!.addBBxServlet(#mapping! + "*", path!, "RestBridge", "service")
-        config!.addParameter("REST_TIMEOUT", "100")
-        config!.addParameter("REST_AUTHPGM", new File(directory!, "authenticate.bbj").getAbsolutePath())
-        config!.addParameter("REST_WD", bcDir!.getAbsolutePath())
-        config!.addParameter("REST_PGM_SUFFIX", ".bbj")
-        config!.addParameter("USE_GET_ALLOWED_FILTER", "true")
-        config!.addParameter("REST_ADAPTERPGM", new File(directory!, "RestBCAdapter.bbj").getAbsolutePath())
+        config!.setConfigFile(BBjAPI().getConfig().getCurrentCommandLineObject().getConfigFile().replace("""", ""))
+        it! = params!.keySet().iterator()
+        while it!.hasNext()
+            name! = str(it!.next())
+            config!.addParameter(name!, str(params!.get(name!)))
+        wend
         admin!.getJettyServerConfig().saveConfig()
     methodend
 
-    method public void setupTestRestBridgeWithCustomTrafficLogger()
-        admin! = BBJAPI().getAdmin(#username!, #password!)
-        context! = admin!.getJettyServerConfig().getRootContextInfo()
-        
-        path! = bbjapi().getFileSystem().resolvePath("RestBridge/RestBridge.bbj")
-        directory! = new File(path!).getParent()
-        bcDir! = new File(directory!, "test/example-bcs/")
-        
-        #mapping! = "/rest" + str(System.currentTimeMillis()) + "/"
-        
-        config! = context!.addBBxServlet(#mapping! + "*", path!, "RestBridge", "service")
-        config!.addParameter("REST_TIMEOUT", "100")
-        config!.addParameter("REST_AUTHPGM", new File(directory!, "authenticate.bbj").getAbsolutePath())
-        config!.addParameter("REST_WD", bcDir!.getAbsolutePath())
-        config!.addParameter("REST_PGM_SUFFIX", ".bbj")
-        config!.addParameter("USE_GET_ALLOWED_FILTER", "true")
-        config!.addParameter("REST_ADAPTERPGM", new File(directory!, "RestBCAdapter.bbj").getAbsolutePath())
-        config!.addParameter("REST_TRAFFIC_LOGGER", "RestBridge/test/logger/CustomTrafficLogger.bbj")
-        admin!.getJettyServerConfig().saveConfig()
+    rem /**
+    rem  * @return the directory the RestBridge is installed in
+    rem  */
+    method public String getRestBridgeDirectory()
+        declare String path!
+        path! =bbjapi().getFileSystem().resolvePath("RestBridge/RestBridge.bbj")
+        methodret new File(path!).getParent()
     methodend
-    
+
     method public void removeTestRestBridge()
         admin! = BBJAPI().getAdmin(#username!, #password!)
         context! = admin!.getJettyServerConfig().getRootContextInfo()

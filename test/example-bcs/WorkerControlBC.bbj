@@ -1,0 +1,59 @@
+use com.basiscomponents.db.DataRow
+use com.basiscomponents.db.ResultSet
+
+rem /**
+rem  * Test BC for the worker lifecycle and session cleanup.
+rem  *
+rem  * GET /WorkerControl                returns one row with the worker's SESSIONID
+rem  * GET /WorkerControl?ACTION=RELEASE  ends the worker with RELEASE, without its own cleanup
+rem  * GET /WorkerControl?ACTION=SLEEP    blocks the worker for 20 seconds
+rem  * GET /WorkerControl?ACTION=ERROR    throws an error, so the worker exits through execerr
+rem  */
+class public WorkerControlBC
+
+    field private DataRow filter! = new DataRow()
+
+    method public DataRow getAttributesRecord()
+        declare DataRow ar!
+        ar! = new DataRow()
+        ar!.setFieldValue("ACTION", "")
+        methodret ar!
+    methodend
+
+    method public void setFilter(DataRow filter!)
+        if filter! <> null() then
+            #filter! = filter!
+        else
+            #filter! = new DataRow()
+        endif
+    methodend
+
+    method public ResultSet retrieve()
+        declare ResultSet rs!
+        declare DataRow row!
+
+        action$ = ""
+        if #filter!.contains("ACTION") then
+            action$ = cvs(#filter!.getFieldAsString("ACTION"), 4)
+        endif
+
+        switch action$
+            case "RELEASE"
+                release
+                break
+            case "SLEEP"
+                wait 20
+                break
+            case "ERROR"
+                throw "WorkerControlBC: error requested by the test", 99
+                break
+        swend
+
+        rs! = new ResultSet()
+        row! = new DataRow()
+        row!.setFieldValue("SESSIONID", stbl("SESSIONID"))
+        rs!.add(row!)
+        methodret rs!
+    methodend
+
+classend

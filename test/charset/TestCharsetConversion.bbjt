@@ -1,0 +1,332 @@
+use ::RestBridge/test/RestBridgeTestConfigurator.bbj::RestBridgeTestConfigurator
+
+use java.nio.charset.Charset
+use java.util.HashMap
+use java.util.UUID
+
+use com.basiscomponents.db.DataRow
+use com.basiscomponents.db.ResultSet
+
+use org.apache.http.HttpEntity
+use org.apache.http.HttpResponse
+use org.apache.http.client.HttpClient
+use org.apache.http.client.utils.URIBuilder
+use org.apache.http.client.methods.HttpGet
+use org.apache.http.client.methods.HttpPost
+use org.apache.http.entity.ByteArrayEntity
+use org.apache.http.entity.ContentType
+use org.apache.http.util.EntityUtils
+
+rem /**
+rem  * Tests the conversion of the request body into the server's character encoding
+rem  * (RestBridge.bbj, the requestCharSet$ / defaultCharset! handling), and of the
+rem  * response into the response charset (OutputHandler.bbj).
+rem  *
+rem  * Each test POSTs a JSON body with special characters to the CharsetEchoBC, which
+rem  * stores the TEXT it received in the global namespace. The test then compares
+rem  * that text with the text it sent.
+rem  *
+rem  * RestBridge.bbj decodes the body with the request or default charset and then
+rem  * encodes it into the server encoding, info(1,2). That is windows-1252 on Windows
+rem  * with Java 17, or with -Dfile.encoding=COMPAT, and UTF-8 otherwise. Characters
+rem  * the server encoding does not have become "?". The expected text is therefore
+rem  * computed from the server encoding the CharsetEchoBC reports, so the tests pass
+rem  * on both kinds of server. Run the suite once on a windows-1252 and once on a
+rem  * UTF-8 BBjServices to cover both.
+rem  *
+rem  * The testResponse* tests GET the fixed texts of CharsetEchoBC.retrieve() and
+rem  * check that they arrive unchanged, decoded with the charset of the response's
+rem  * Content-Type header. Á Í Ï Ð Ý matter here: their UTF-8 bytes contain 81, 8D,
+rem  * 8F, 90 and 9D, which windows-1252 cannot decode, so they break if the response
+rem  * is decoded with the server encoding on its way out.
+rem  *
+rem  * Regression test for CARIT-17136: a UTF-8 body without a charset in the
+rem  * Content-Type header turned the umlauts into U+FFFD.
+rem  */
+class public TestCharsetConversion
+
+    field private RestBridgeTestConfigurator defaultBridge!
+    field private RestBridgeTestConfigurator isoBridge!
+
+    field private String defaultToken!
+    field private String isoToken!
+
+    field private HttpClient client!
+
+    rem the test texts are built from their UTF-8 bytes so that the encoding of
+    rem this source file does not matter
+
+    rem "äöüÄÖÜß é": exists in UTF-8, ISO-8859-1 and windows-1252
+    field private String text!
+
+    rem "äöüÄÖÜß é € Á Í Ï Ð Ý": all in windows-1252. The euro sign is not in
+    rem ISO-8859-1, and the UTF-8 bytes of Á Í Ï Ð Ý contain bytes windows-1252
+    rem cannot decode. Same text as CharsetEchoBC's CP1252 field.
+    field private String cp1252Text!
+
+    rem "äöüÄÖÜß é Ł 中 😀": Ł, 中 and 😀 do not exist in windows-1252.
+    rem Same text as CharsetEchoBC's UNICODE field.
+    field private String unicodeText!
+
+    rem the charset the last #getEcho() response was decoded with
+    field private String responseCharset!
+
+    rem @BeforeClass
+    method public void classSetUp()
+        declare HashMap params!
+
+        rem RestBridge with the default charset (UTF-8)
+        #defaultBridge! = new RestBridgeTestConfigurator()
+        #defaultBridge!.setupTestRestBridge(1)
+
+        rem RestBridge with REST_DEFAULT_CHARSET=ISO-8859-1
+        params! = new HashMap()
+        params!.put("REST_DEFAULT_CHARSET", "ISO-8859-1")
+        #isoBridge! = new RestBridgeTestConfigurator()
+        #isoBridge!.setupTestRestBridge(1, params!)
+
+        #defaultToken! = "rbtest-charset-default-" + UUID.randomUUID().toString()
+        #isoToken! = "rbtest-charset-iso-" + UUID.randomUUID().toString()
+
+        #text! = new String(ath("C3A4C3B6C3BCC384C396C39CC39F20C3A9"), "UTF-8")
+        #cp1252Text! = new String(ath("C3A4C3B6C3BCC384C396C39CC39F20C3A920E282AC20C38120C38D20C38F20C39020C39D"), "UTF-8")
+        #unicodeText! = new String(ath("C3A4C3B6C3BCC384C396C39CC39F20C3A920C58120E4B8AD20F09F9880"), "UTF-8")
+    methodend
+
+    rem @AfterClass
+    method public void classTearDown()
+        #defaultBridge!.removeTestRestBridge()
+        #isoBridge!.removeTestRestBridge()
+    methodend
+
+    rem @Before
+    method public void setup()
+        #client! = #defaultBridge!.getHttpClient()
+    methodend
+
+    rem @Test
+    method public void testTextIsMultiByteInUtf8()
+        rem guards the other tests: they only prove something if the
+        rem test text really contains characters outside of ASCII
+        Assert.Equals(java.lang.reflect.Array.getLength(#text!.getBytes("UTF-8")) > #text!.length(), 1)
+    methodend
+
+    rem @Test
+    method public void testServerEncodingIsKnown()
+        declare String serverEnc!
+
+        serverEnc! = #assertEcho(#defaultBridge!, #defaultToken!, #text!, "UTF-8", "application/json")
+        System.out.println("TestCharsetConversion: server encoding is " + serverEnc!)
+
+        rem fails with an error if the server encoding is no valid charset
+        Assert.IsNotNull(Charset.forName(serverEnc!))
+    methodend
+
+    rem @Test
+    method public void testUtf8BodyWithoutCharsetUsesDefaultUtf8()
+        #assertEcho(#defaultBridge!, #defaultToken!, #text!, "UTF-8", "application/json")
+    methodend
+
+    rem @Test
+    method public void testUtf8BodyWithCharsetHeader()
+        #assertEcho(#defaultBridge!, #defaultToken!, #text!, "UTF-8", "application/json; charset=UTF-8")
+    methodend
+
+    rem @Test
+    method public void testQuotedCharsetHeader()
+        #assertEcho(#defaultBridge!, #defaultToken!, #text!, "UTF-8", "application/json; charset=""UTF-8""")
+    methodend
+
+    rem @Test
+    method public void testIso88591BodyWithCharsetHeader()
+        #assertEcho(#defaultBridge!, #defaultToken!, #text!, "ISO-8859-1", "application/json; charset=ISO-8859-1")
+    methodend
+
+    rem @Test
+    method public void testIso88591BodyWithDefaultCharsetParameter()
+        #assertEcho(#isoBridge!, #isoToken!, #text!, "ISO-8859-1", "application/json")
+    methodend
+
+    rem @Test
+    method public void testCharsetHeaderOverridesDefaultCharsetParameter()
+        #assertEcho(#isoBridge!, #isoToken!, #text!, "UTF-8", "application/json; charset=UTF-8")
+    methodend
+
+    rem @Test
+    method public void testEuroInUtf8Body()
+        #assertEcho(#defaultBridge!, #defaultToken!, #cp1252Text!, "UTF-8", "application/json")
+    methodend
+
+    rem @Test
+    method public void testWindows1252BodyWithCharsetHeader()
+        rem the euro sign arrives as the single byte 0x80
+        #assertEcho(#defaultBridge!, #defaultToken!, #cp1252Text!, "windows-1252", "application/json; charset=windows-1252")
+    methodend
+
+    rem @Test
+    method public void testCharactersOutsideServerEncoding()
+        rem on a windows-1252 server Ł, 中 and 😀 arrive as "?",
+        rem on a UTF-8 server the text arrives unchanged
+        #assertEcho(#defaultBridge!, #defaultToken!, #unicodeText!, "UTF-8", "application/json")
+    methodend
+
+    rem @Test
+    method public void testResponseUtf8()
+        declare DataRow row!
+
+        rem no Accept-Charset: the bridge's default charset, UTF-8
+        row! = #getEcho(null())
+        Assert.Equals(#responseCharset!, "UTF-8")
+        Assert.Equals(#utf8Hex(row!.getFieldAsString("CP1252")), #utf8Hex(#cp1252Text!))
+    methodend
+
+    rem @Test
+    method public void testResponseWindows1252()
+        declare DataRow row!
+
+        row! = #getEcho("windows-1252")
+        Assert.Equals(#responseCharset!, "windows-1252")
+        Assert.Equals(#utf8Hex(row!.getFieldAsString("CP1252")), #utf8Hex(#cp1252Text!))
+    methodend
+
+    rem @Test
+    method public void testResponseUtf8OutsideServerEncoding()
+        declare DataRow row!
+
+        rem UTF-8 can hold Ł, 中 and 😀, so they must arrive even on a
+        rem windows-1252 server
+        row! = #getEcho(null())
+        Assert.Equals(#utf8Hex(row!.getFieldAsString("UNICODE")), #utf8Hex(#unicodeText!))
+    methodend
+
+    rem /**
+    rem  * POSTs {"KEY":"<key>","TEXT":"<text!>"}, encoded with the given encoding, to
+    rem  * the CharsetEchoBC and checks that the BC received text!, as far as the
+    rem  * server encoding can hold it.
+    rem  *
+    rem  * @param bridge! The RestBridge to send the request to
+    rem  * @param token! The Bearer token, which selects the worker pool
+    rem  * @param text! The text to send
+    rem  * @param encoding! The encoding of the body bytes
+    rem  * @param contentType! The Content-Type header to send
+    rem  * @return The server encoding, info(1,2) on the server
+    rem  */
+    method private String assertEcho(RestBridgeTestConfigurator bridge!, String token!, String text!, String encoding!, String contentType!)
+        declare String key!
+        declare StringBuilder sb!
+        declare URIBuilder uriBuilder!
+        declare HttpPost request!
+        declare HttpResponse response!
+        declare java.lang.Object received!
+        declare java.lang.Object serverEnc!
+
+        key! = UUID.randomUUID().toString()
+
+        sb! = new StringBuilder()
+        sb!.append("{""KEY"":""")
+        sb!.append(key!)
+        sb!.append(""",""TEXT"":""")
+        sb!.append(text!)
+        sb!.append("""}")
+
+        uriBuilder! = bridge!.getURIBuilder()
+        uriBuilder!.setPath(bridge!.getRestBridgeMapping() + "CharsetEcho")
+
+        request! = new HttpPost(uriBuilder!.build())
+        request!.setHeader("Authorization", "Bearer " + token!)
+        request!.setHeader("Accept", "application/json")
+        request!.setHeader("Content-Type", contentType!)
+        request!.setEntity(new ByteArrayEntity(sb!.toString().getBytes(encoding!)))
+
+        response! = #client!.execute(request!)
+        status = response!.getStatusLine().getStatusCode()
+        EntityUtils.consume(response!.getEntity())
+        Assert.Equals(status, 200)
+
+        ns! = BBjAPI().getGlobalNamespace()
+        received! = null()
+        received! = ns!.getValue("RBTEST_ECHO_" + key!, err=*next)
+        ns!.removeValue("RBTEST_ECHO_" + key!, err=*next)
+        serverEnc! = null()
+        serverEnc! = ns!.getValue("RBTEST_ECHO_ENC_" + key!, err=*next)
+        ns!.removeValue("RBTEST_ECHO_ENC_" + key!, err=*next)
+
+        Assert.IsNotNull(received!)
+        Assert.IsNotNull(serverEnc!)
+
+        rem compare the UTF-8 bytes as hex, so that a failure shows what arrived
+        Assert.Equals(#utf8Hex(received!.toString()), #utf8Hex(#expected(text!, serverEnc!.toString())))
+
+        methodret serverEnc!.toString()
+    methodend
+
+    rem /**
+    rem  * GETs the CharsetEchoBC on the default bridge and returns the first row of
+    rem  * the response. The body is decoded with the charset of the response's
+    rem  * Content-Type header (UTF-8 if it has none), which is stored in
+    rem  * #responseCharset!.
+    rem  *
+    rem  * @param acceptCharset! The Accept-Charset header to send, or null() for none
+    rem  * @return The first row of the response
+    rem  */
+    method private DataRow getEcho(String acceptCharset!)
+        declare URIBuilder uriBuilder!
+        declare HttpGet request!
+        declare HttpResponse response!
+        declare HttpEntity entity!
+        declare ContentType contentType!
+        declare Charset charset!
+        declare String json!
+        declare ResultSet rs!
+
+        uriBuilder! = #defaultBridge!.getURIBuilder()
+        uriBuilder!.setPath(#defaultBridge!.getRestBridgeMapping() + "CharsetEcho")
+
+        request! = new HttpGet(uriBuilder!.build())
+        request!.setHeader("Authorization", "Bearer " + #defaultToken!)
+        request!.setHeader("Accept", "application/json")
+        if acceptCharset! <> null() then
+            request!.setHeader("Accept-Charset", acceptCharset!)
+        endif
+
+        response! = #client!.execute(request!)
+        status = response!.getStatusLine().getStatusCode()
+        entity! = response!.getEntity()
+
+        rem read the raw bytes, not getResultAsString(), which decodes them
+        rem with the JVM default charset
+        charset! = Charset.forName("UTF-8")
+        contentType! = null()
+        contentType! = ContentType.get(entity!, err=*next)
+        if contentType! <> null() then
+            if contentType!.getCharset() <> null() then
+                charset! = contentType!.getCharset()
+            endif
+        endif
+        #responseCharset! = charset!.name()
+        json! = new String(EntityUtils.toByteArray(entity!), charset!)
+
+        Assert.Equals(status, 200)
+
+        rs! = ResultSet.fromJson(json!)
+        Assert.Equals(rs!.size(), 1)
+        methodret rs!.get(0)
+    methodend
+
+    rem /**
+    rem  * Returns the text as it looks after the conversion into the server encoding
+    rem  * in RestBridge.bbj: characters the encoding does not have become "?".
+    rem  *
+    rem  * @param text! The text that was sent
+    rem  * @param serverEnc! The server encoding
+    rem  * @return The text the BC should receive
+    rem  */
+    method private String expected(String text!, String serverEnc!)
+        methodret new String(text!.getBytes(serverEnc!), serverEnc!)
+    methodend
+
+    method private BBjString utf8Hex(String value!)
+        methodret hta(value!.getBytes("UTF-8"))
+    methodend
+
+classend

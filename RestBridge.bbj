@@ -594,10 +594,8 @@ class public RestBridge
             stacktrace$ = answer!.get("stacktrace")
         endif
 
-        rem if the status code is not starting with 20, an error occurred
-        if statuscode! <> null() and !mask(statuscode!,"20\d") then
-            
-        rem Handling the output format
+        usedCharset! = #resolveCharset(request!, requestCharSet$, defaultCharset!)
+        
         seterr output_creation_error
             namespace! = BBjAPI().getGlobalNamespace()
             handler! = namespace!.getValue(ses$ + "_OUTPUT_HANDLER", err=*next)
@@ -606,182 +604,52 @@ class public RestBridge
             else
                 outputHandler! = new OutputHandler()
             endif
-            
+
             outputHandler!.setSession(ses$)
- 
             outputHandler!.setInvokeResult(answer!)
-            
-            rem set the charset 
             outputHandler!.setCharset(usedCharset!)
-            
             outputHandler!.setResponse(response!)
             outputHandler!.setRequest(request!)
-
             outputHandler!.setAccept(accept$)
             outputHandler!.setStatuscode(statuscode!)
             outputHandler!.setErrormsg(errormsg!)
             outputHandler!.setErrorcode(errorcode$)
             outputHandler!.setStacktrace(stacktrace$)
 
-            
-            outputHandler!.createErrorOutput()
+            rem if the status code is not starting with 20, an error occurred
+            if statuscode! <> null() and !mask(statuscode!,"20\d") then
+                outputHandler!.createErrorOutput()
 
-            rem TODO: add error output for xml and csv
-            #logger!.logResponse(req_id$,response!,ses$)
-            methodret
-        fi
-
-        rs! = answer!.get("resultset",err=*next)
-        pk! = answer!.get("primarykey",err=*next)
-        if rs! = null()
-            s! = response!.getOutputStream()
-            s!.write(str(answer!))
-            response!.setHeader("Reason-Phrase",str(errormsg!))
-            if debug then
-                System.out.println("REST: error 500 "+str(errormsg!))
-            fi
-            response!.sendError(500,str(errormsg!))
-            #logger!.logResponse(req_id$,response!,ses$)
-            methodret
-        fi
-
-        if method$ = "PUT" or method$ = "DELETE" then
-            response!.setStatus(num(statuscode!))
-            if method$ = "DELETE" then
-				namespace! = BBjAPI().getGlobalNamespace()
-				handler! = namespace!.getValue(ses$ + "_OUTPUT_HANDLER", err=*next)
-				if handler! <> null() then
-					outputHandler! = eval(handler!)
-				else
-					outputHandler! = new OutputHandler()
-				endif
-				outputHandler!.setSession(ses$)
-				outputHandler!.setInvokeResult(answer!)
-				rem set the charset 
-				outputHandler!.setCharset(usedCharset!)
-				outputHandler!.setResponse(response!)
-				outputHandler!.setRequest(request!)
-				rem final call
-				outputHandler!.setAccept(accept$)
-				outputHandler!.setStatuscode(statuscode!)
-				outputHandler!.setErrormsg(errormsg!)
-				outputHandler!.setErrorcode(errorcode$)
-				outputHandler!.setStacktrace(stacktrace$)
-				outputHandler!.createOutput()
+                rem TODO: add error output for xml and csv
                 #logger!.logResponse(req_id$,response!,ses$)
                 methodret
-            endif
-        endif
+            fi
 
-        if method$ = "POST" then
+            rs! = answer!.get("resultset",err=*next)
+            pk! = answer!.get("primarykey",err=*next)
+            if rs! = null()
+                s! = response!.getOutputStream()
+                s!.write(str(answer!))
+                response!.setHeader("Reason-Phrase",str(errormsg!))
+                if debug then
+                    System.out.println("REST: error 500 "+str(errormsg!))
+                fi
+                response!.sendError(500,str(errormsg!))
+                #logger!.logResponse(req_id$,response!,ses$)
+                methodret
+            fi
+
             if statuscode! <> null() then
                 response!.setStatus(num(statuscode!))
             endif
-            if str(rs!) = "" then
-				namespace! = BBjAPI().getGlobalNamespace()
-				handler! = namespace!.getValue(ses$ + "_OUTPUT_HANDLER", err=*next)
-				if handler! <> null() then
-					outputHandler! = eval(handler!)
-				else
-					outputHandler! = new OutputHandler()
-				endif
-				outputHandler!.setSession(ses$)
-				outputHandler!.setInvokeResult(answer!)
-				rem set the charset 
-				outputHandler!.setCharset(usedCharset!)
-				outputHandler!.setResponse(response!)
-				outputHandler!.setRequest(request!)
-				rem final call
-				outputHandler!.setAccept(accept$)
-				outputHandler!.setStatuscode(statuscode!)
-				outputHandler!.setErrormsg(errormsg!)
-				outputHandler!.setErrorcode(errorcode$)
-				outputHandler!.setStacktrace(stacktrace$)
-				outputHandler!.createOutput()
-                #logger!.logResponse(req_id$,response!,ses$)
-                methodret
-            endif
-        endif
-        
-        usedCharset! = ""
-        
-        rem check if a custom charset was provided in the Content-Type header
-        if requestCharSet$ <> "" then
-            rem Convert the ResultSet to the same charset as specified in the Content-Type header            
-            usedCharset! = requestCharSet$    
-        else
-            if request!.getHeader("Accept-Charset") <> null() then
-                charset! = request!.getHeader("Accept-Charset")
-                
-                if pos("," = charset!) then
-                    rem split the charset and check if any of the accepted charset equals the default charset
-                    splitCharset! = charset!.split(",")
-                    for i=0 to splitCharset!.length -1
-                        ok = 0; Charset.forName(cvs(splitCharset![i],3), err=*next); ok = 1
-                        if ok then
-                            usedCharset! = cvs(splitCharset![i],3)
-                            converted = 1
-                            break
-                        endif
-                        
-                        if !converted then
-                            rem fallback to default
-                            usedCharset! = defaultCharset!
-                        endif
-                    next i
-                else
-                    if cvs(charset!, 3) = "*" then
-                        rem all charsets are accepted, use the bridge's default
-                        usedCharset! = defaultCharset!
-                    else
-                        rem check if the charset is valid
-                        ok = 0; Charset.forName(charset!, err=*next); ok = 1                    
-                        if ok then
-                            usedCharset! = charset!
-                        else
-                            rem unknown charset, fall back to default
-                            usedCharset! = defaultCharset!
-                        endif
-                    endif
-                endif
-            else
-                rem no charset provided --> convert from the server encoding to the default bridge encoding
-                usedCharset! = defaultCharset!
-            endif
-        endif
-        
-        #setCharacterSet(rs!, usedCharset!)
-              
-        rem Handling the output format
-        seterr output_creation_error
-            namespace! = BBjAPI().getGlobalNamespace()
-            handler! = namespace!.getValue(ses$ + "_OUTPUT_HANDLER", err=*next)
-            if handler! <> null() then
-                outputHandler! = eval(handler!)
-            else
-                outputHandler! = new OutputHandler()
-            endif
-            
-            outputHandler!.setSession(ses$)
- 
-            outputHandler!.setInvokeResult(answer!)
-            
-            rem set the charset 
-            outputHandler!.setCharset(usedCharset!)
-            
-            outputHandler!.setResponse(response!)
-            outputHandler!.setRequest(request!)
-            
-            rem final call
-            outputHandler!.setResultSet(rs!)
 
-            outputHandler!.setAccept(accept$)
-            outputHandler!.setStatuscode(statuscode!)
-            outputHandler!.setErrormsg(errormsg!)
-            outputHandler!.setErrorcode(errorcode$)
-            outputHandler!.setStacktrace(stacktrace$)
-
-            outputHandler!.createOutput()
+            rem no body for a successful DELETE (204) or a BC method without a return value ("" -> 204)
+            rem the type check avoids str(rs!), which would convert the whole ResultSet to a string
+            if method$ <> "DELETE" and rs!.getClass().getName() <> "java.lang.String" then
+                rem the response charset (usedCharset!) is applied once, in OutputHandler.createOutput()
+                outputHandler!.setResultSet(rs!)
+                outputHandler!.createOutput()
+            endif
                        
             #logger!.logResponse(req_id$,response!,ses$)
 
@@ -847,6 +715,42 @@ class public RestBridge
             methodret
 
 
+    methodend
+
+    method private String resolveCharset(BBxServletRequest request!, BBjString requestCharSet$, String defaultCharset!)
+        rem check if a custom charset was provided in the Content-Type header
+        if requestCharSet$ <> "" then 
+            rem Convert the ResultSet to the same charset as specified in the Content-Type header
+            methodret requestCharSet$
+        endif
+
+        acceptCharset! = request!.getHeader("Accept-Charset")
+        if acceptCharset! = null() then 
+            methodret defaultCharset!
+        endif
+
+        if pos("," = acceptCharset!) then
+            splitCharset! = acceptCharset!.split(",")
+            for i = 0 to splitCharset!.length - 1
+                candidate! = cvs(splitCharset![i], 3)
+                ok = 0; Charset.forName(candidate!, err=*next); ok = 1
+                if ok then 
+                    methodret candidate!
+                endif
+            next i
+            methodret defaultCharset!
+        endif
+
+        if cvs(acceptCharset!, 3) = "*" then 
+            methodret defaultCharset!
+        endif
+
+        ok = 0; Charset.forName(acceptCharset!, err=*next); ok = 1
+        if ok then 
+            methodret acceptCharset!
+        endif
+
+        methodret defaultCharset!
     methodend
 
 
@@ -938,51 +842,6 @@ class public RestBridge
         wend
         
         methodret outputStream!.toByteArray()
-    methodend
-
-    rem /**
-    rem  * This method converts the VARCHAR and LONGVARCHAR field values 
-    rem  * of the given ResultSet to the given charset. 
-    rem  * 
-    rem  * This method is used when the Accept-Charset header was specified 
-    rem  * so that the RestBridge returns the Data in the requested charset.
-    rem  * 
-    rem  * @param resultSet! The ResultSet whose VARCHAR and LONGVARCHAR fields will be converted
-    rem  * @param charset! The character Set to use for the VARCHAR fields
-    rem  *
-    rem  */
-    method private void setCharacterSet(ResultSet resultSet!, String charset!)
-        charsetIsSupported! = Boolean.FALSE
-        charsetIsSupported! = Charset.isSupported(charset!, err=*next)
-        if !charsetIsSupported! then
-            methodret
-        endif
-
-        if resultSet! = null() or resultSet!.isEmpty() then
-            methodret 
-        endif
-
-        rsIterator! = resultSet!.iterator()
-        while rsIterator!.hasNext()
-            dataRow! = rsIterator!.next()
-            
-            fieldNames! = dataRow!.getFieldNames()
-            if fieldNames!.isEmpty() then
-                continue
-            endif
-            
-            fieldNameIterator! = fieldNames!.iterator()
-            while fieldNameIterator!.hasNext()
-                fieldName! = fieldNameIterator!.next()
-
-                fieldType! = dataRow!.getFieldType(fieldName!)
-                if fieldType! = java.sql.Types.VARCHAR OR fieldType! = java.sql.Types.LONGVARCHAR then
-                    body! = dataRow!.getFieldAsString(fieldName!)                  
-                    body! = new String(new String(body!, info(1,2)).getBytes(charset!), charset!)                    
-                    dataRow!.setFieldValue(fieldName!, body!)
-                endif
-            wend
-        wend
     methodend
 
     method public BBjString newSession(BBjString auth$, HashMap servletParams!)
