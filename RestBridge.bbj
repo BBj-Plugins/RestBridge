@@ -381,9 +381,8 @@ class public RestBridge
 
             rem converting the request body into the server's character encoding      
             if requestCharSet$ = "" then
-                body! = new String(bodyBytes!, defaultCharset!).getBytes("ISO-8859-1")           
-                body! = new String(body!, defaultCharset!).getBytes(info(1,2))
-
+                body! = new String(bodyBytes!, defaultCharset!).getBytes(info(1,2))
+            
                 if (debug) then
                     System.out.println("Used default charset: " + defaultCharset!)
                 endif
@@ -861,15 +860,7 @@ class public RestBridge
 
         requestSemaphore!.release()
         if !responseSemaphore!.tryAcquire(1,1,java.util.concurrent.TimeUnit.SECONDS) then
-            namespace!.removeValue(ses$+"_REQUEST")
-            namespace!.removeValue(ses$+"_RESPONSE")
-            namespace!.removeValue(ses$+"_REQUEST_SEM")
-            namespace!.removeValue(ses$+"_RESPONSE_SEM")
-            namespace!.removeValue(ses$+"_SERVLET_PARAMETERS")
-            namespace!.removeValue(ses$+"_OUTPUT_HANDLER", err=*next)
-            namespace!.removeValue(ses$+"_INPUT_HANDLER", err=*next)
-            namespace!.removeValue(ses$+"_THREAD", err=*next)
-            
+            #clearSession(ses$)
             methodret Boolean.FALSE
         fi
 
@@ -878,6 +869,56 @@ class public RestBridge
         noSes:
             methodret Boolean.FALSE
 
+    methodend
+
+    rem /**
+    rem  * Removes all global namespace values the RestBridge created for the given session.
+    rem  *
+    rem  * If the session's worker thread is not alive any more, the worker could not run its
+    rem  * own cleanup. In that case RestBCAdapter.bbj::CLEANUP_SESSION is called, which also
+    rem  * calls the ON_CLEANUP label of the authentication program, so that the values the
+    rem  * application created for the session get removed as well.
+    rem  * If the worker is still alive, it runs the same cleanup itself when it ends.
+    rem  *
+    rem  * @param ses$ The session id
+    rem  */
+    method private void clearSession(BBjString ses$)
+        namespace! = BBjAPI().getGlobalNamespace()
+
+        rem thread! must stay untyped: declared as java.lang.Thread, BBj refuses to
+        rem assign the worker's interpreter thread to it (!ERROR=26), and err=*next
+        rem does not catch that, so the request would fail before any cleanup
+        thread! = null()
+        thread! = namespace!.getValue(ses$+"_THREAD", err=*next)
+
+        workerDead = 0
+        if thread! <> null() then
+            alive = 1
+            alive = thread!.isAlive(err=*next)
+            if !alive then
+                workerDead = 1
+            fi
+        fi
+
+        if workerDead then
+            authpgm$ = "authenticate.bbj"
+            if #parameterMap!.get("REST_AUTHPGM") <> null() then
+                authpgm$ = #parameterMap!.get("REST_AUTHPGM").toString()
+            fi
+
+            adapterpgm$ = str(#parameterMap!.get("REST_ADAPTERPGM"))
+            call adapterpgm$ + "::CLEANUP_SESSION", err=*next, ses$, authpgm$
+        fi
+
+        rem always remove the RestBridge's own values, also if the call above failed
+        namespace!.removeValue(ses$+"_REQUEST", err=*next)
+        namespace!.removeValue(ses$+"_RESPONSE", err=*next)
+        namespace!.removeValue(ses$+"_REQUEST_SEM", err=*next)
+        namespace!.removeValue(ses$+"_RESPONSE_SEM", err=*next)
+        namespace!.removeValue(ses$+"_SERVLET_PARAMETERS", err=*next)
+        namespace!.removeValue(ses$+"_OUTPUT_HANDLER", err=*next)
+        namespace!.removeValue(ses$+"_INPUT_HANDLER", err=*next)
+        namespace!.removeValue(ses$+"_THREAD", err=*next)
     methodend
 
     method private byte[] getBody(BBxServletRequest request!)
@@ -1064,17 +1105,12 @@ class public RestBridge
                 
                 if thread! <> null() then
                     thread!.stop(err=*next)
+                    rem give the thread a moment to end, so clearSession can tell that it is dead
+                    thread!.join(2000, err=*next)
                 fi
             fi
 
-            namespace!.removeValue(ses$+"_REQUEST", err=*next)
-            namespace!.removeValue(ses$+"_RESPONSE", err=*next)
-            namespace!.removeValue(ses$+"_REQUEST_SEM", err=*next)
-            namespace!.removeValue(ses$+"_RESPONSE_SEM", err=*next)
-            namespace!.removeValue(ses$+"_SERVLET_PARAMETERS", err=*next)
-            namespace!.removeValue(ses$+"_OUTPUT_HANDLER", err=*next)
-            namespace!.removeValue(ses$+"_INPUT_HANDLER", err=*next)
-            namespace!.removeValue(ses$+"_THREAD", err=*next)
+            #clearSession(ses$)
             throw "Timeout occurred",0
         fi
 

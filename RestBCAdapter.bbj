@@ -117,21 +117,7 @@ main_loop:
     rem requestSemaphore!.acquire()
     if !requestSemaphore!.tryAcquire(1,REST_TIMEOUT,java.util.concurrent.TimeUnit.SECONDS) then
         rem a timeout has occurred while trying to acquire the semaphore
-
-        rem remove the sessions' namespace values
-        namespace! = BBjAPI().getGlobalNamespace()
-        namespace!.removeValue(ses$+"_REQUEST")
-        namespace!.removeValue(ses$+"_RESPONSE")
-        namespace!.removeValue(ses$+"_REQUEST_SEM")
-        namespace!.removeValue(ses$+"_RESPONSE_SEM")
-        namespace!.removeValue(ses$+"_SERVLET_PARAMETERS")
-        namespace!.removeValue(ses$+"_OUTPUT_HANDLER", err=*next)
-        namespace!.removeValue(ses$+"_INPUT_HANDLER", err=*next)
-        namespace!.removeValue(ses$+"_THREAD", err=*next)
-
-        rem Calling the ON_CLEANUP label to perform possible user defined cleanup operations
-        call authpgm$+"::ON_CLEANUP",err=*next        
-
+        gosub do_cleanup_session
         release
     fi
 
@@ -771,7 +757,7 @@ REM                 endif
             if debug then 
                 System.out.println("max cycles reached - releasing worker")
             fi
-            call authpgm$+"::ON_CLEANUP",err=*next  
+            gosub do_cleanup_session
             RELEASE
         FI
         
@@ -828,17 +814,46 @@ REM                 endif
 
         wait 10; rem FIN_WAIT
 
-        namespace! = BBjAPI().getGlobalNamespace()
-        namespace!.removeValue(ses$+"_REQUEST",err=*next)
-        namespace!.removeValue(ses$+"_RESPONSE",err=*next)
-        namespace!.removeValue(ses$+"_REQUEST_SEM",err=*next)
-        namespace!.removeValue(ses$+"_RESPONSE_SEM",err=*next)
-        namespace!.removeValue(ses$+"_SERVLET_PARAMETERS",err=*next)
-        namespace!.removeValue(ses$+"_OUTPUT_HANDLER", err=*next)
-        namespace!.removeValue(ses$+"_INPUT_HANDLER", err=*next)
-        namespace!.removeValue(ses$+"_THREAD", err=*next)
-
-        rem Calling the ON_CLEANUP label to perform possible user defined cleanup operations
-        call authpgm$+"::ON_CLEANUP",err=*next       
+        gosub do_cleanup_session
 release
+
+
+rem /**
+rem  * Single exit routine of a worker. Every path that ends the worker
+rem  * (idle timeout, REST_MAX_WORKER_RECYCLECOUNT reached, error) runs it.
+rem  *
+rem  * 1. Removes the global namespace values the RestBridge created for ses$.
+rem  * 2. Calls the ON_CLEANUP label of the authentication program, so that the
+rem  *    application can remove the values it created itself (e.g. in AUTHENTICATION).
+rem  *    ON_CLEANUP shares the variables ses$ and namespace! through ENTER.
+rem  */
+do_cleanup_session:
+    namespace! = BBjAPI().getGlobalNamespace()
+    namespace!.removeValue(ses$+"_REQUEST", err=*next)
+    namespace!.removeValue(ses$+"_RESPONSE", err=*next)
+    namespace!.removeValue(ses$+"_REQUEST_SEM", err=*next)
+    namespace!.removeValue(ses$+"_RESPONSE_SEM", err=*next)
+    namespace!.removeValue(ses$+"_SERVLET_PARAMETERS", err=*next)
+    namespace!.removeValue(ses$+"_OUTPUT_HANDLER", err=*next)
+    namespace!.removeValue(ses$+"_INPUT_HANDLER", err=*next)
+    namespace!.removeValue(ses$+"_THREAD", err=*next)
+
+    rem Calling the ON_CLEANUP label to perform possible user defined cleanup operations
+    call authpgm$+"::ON_CLEANUP", err=*next
+return
+
+
+rem /**
+rem  * Public entry point of the session cleanup, used by RestBridge.bbj::clearSession
+rem  * when a worker died without running its own cleanup:
+rem  *
+rem  *     call adapterpgm$+"::CLEANUP_SESSION", err=*next, ses$, authpgm$
+rem  *
+rem  * @param ses$ The session id
+rem  * @param authpgm$ The authentication program whose ON_CLEANUP label is called
+rem  */
+CLEANUP_SESSION:
+    enter ses$, authpgm$
+    gosub do_cleanup_session
+exit
 

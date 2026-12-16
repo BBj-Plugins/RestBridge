@@ -181,7 +181,18 @@ ON_REQUEST:
 
 ON_CLEANUP:
     rem This label gets called right before the RestBCAdapter program ends.
-    rem Use it to perform any outstanding cleanup operations.
+    rem Use it to perform any outstanding cleanup operations, e.g. to remove the
+    rem global namespace values your application created for the session:
+    rem
+    rem     namespace!.removeValue(ses$+"_MY_VALUE", err=*next)
+    rem
+    rem The RestBridge removes its own session values itself.
+    rem
+    rem The variables ses$ and namespace! are shared with the caller through ENTER.
+    rem If the worker died without cleaning up, RestBridge.bbj calls this label from
+    rem the servlet instead: then only ses$, authpgm$ and namespace! are available.
+    rem The label may be called more than once for a session, so use err=*next.
+    enter
 
     exit
 
