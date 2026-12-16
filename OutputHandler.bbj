@@ -96,8 +96,14 @@ class public OutputHandler
         if content! = null() then
             methodret
         endif
-    
-        rem converting the encoding 
+
+        rem 204 No Content never carries a body (DELETE, BC methods without a return value).
+        rem createContent() was still called, so custom output handlers can process the response.
+        if str(#Statuscode!) = "204" then
+            methodret
+        endif
+
+        rem converting the encoding
         content! = new String(content!.getBytes(#charset!))
         #response!.setCharacterEncoding(#charset!)
     
@@ -206,6 +212,11 @@ class public OutputHandler
     rem  * 
     rem  */
     method public String createContent()
+        rem nothing to convert without a ResultSet (DELETE, BC methods without a return value)
+        if #rs! = null() then
+            methodret null()
+        endif
+
         rem JSON export
         if pos("application/json" = #Accept!) > 0 then
             methodret #createJSON()

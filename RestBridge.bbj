@@ -643,13 +643,16 @@ class public RestBridge
                 response!.setStatus(num(statuscode!))
             endif
 
-            rem no body for a successful DELETE (204) or a BC method without a return value ("" -> 204)
+            rem DELETE and BC methods without a return value ("") get no ResultSet. createOutput() is
+            rem still called for them, so custom output handlers run for every response (e.g. to log
+            rem it); the OutputHandler writes no body for a 204 or without a ResultSet.
             rem the type check avoids str(rs!), which would convert the whole ResultSet to a string
             if method$ <> "DELETE" and rs!.getClass().getName() <> "java.lang.String" then
-                rem the response charset (usedCharset!) is applied once, in OutputHandler.createOutput()
                 outputHandler!.setResultSet(rs!)
-                outputHandler!.createOutput()
             endif
+
+            rem the response charset (usedCharset!) is applied once, in OutputHandler.createOutput()
+            outputHandler!.createOutput()
                        
             #logger!.logResponse(req_id$,response!,ses$)
 
