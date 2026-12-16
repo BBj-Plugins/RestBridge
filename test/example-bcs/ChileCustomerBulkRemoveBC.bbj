@@ -1,0 +1,32 @@
+use com.basiscomponents.db.DataRow
+use com.basiscomponents.db.ResultSet
+
+use java.util.Iterator
+
+use ::RestBridge/test/example-bcs/ChileCustomerBC.bbj::ChileCustomerBC
+
+rem /**
+rem  * Test BC for DELETE through remove(ResultSet).
+rem  *
+rem  * RestBCAdapter first tries bc!.remove(body!) with the whole ResultSet and only falls back
+rem  * to remove(DataRow) row by row on "No match for method". ChileCustomerBC only has
+rem  * remove(DataRow); this BC adds remove(ResultSet), so the first path is tested as well.
+rem  * It sets the global namespace value REMOVE_RESULTSET_CALLED to the number of rows,
+rem  * so a test can check that this method, and not the row-by-row fallback, was used.
+rem  */
+class public ChileCustomerBulkRemoveBC extends ChileCustomerBC
+
+    method public void remove(ResultSet rs!)
+        declare DataRow row!
+        declare Iterator it!
+
+        BBjAPI().getGlobalNamespace().setValue("REMOVE_RESULTSET_CALLED", rs!.size())
+
+        it! = rs!.iterator()
+        while it!.hasNext()
+            row! = cast(DataRow, it!.next())
+            #remove(row!)
+        wend
+    methodend
+
+classend

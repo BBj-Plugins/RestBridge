@@ -528,6 +528,9 @@ REM                 endif
                         throw errmes(-1), err
                     endif
                 else
+                    rem remove(ResultSet) succeeded: answer with an empty ResultSet, like the
+                    rem row-by-row path does, so RestBridge doesn't see a null ResultSet (-> 500)
+                    rs! = new ResultSet()
                     response!.put("statuscode","204")
                 endif
             endif 
@@ -757,6 +760,8 @@ REM                 endif
             if debug then 
                 System.out.println("max cycles reached - releasing worker")
             fi
+            rem give RestBridge.invoke time to read ses$_RESPONSE before the cleanup removes it
+            wait 10; rem FIN_WAIT
             gosub do_cleanup_session
             RELEASE
         FI
