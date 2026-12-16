@@ -1,0 +1,371 @@
+use ::RestBridge/test/RestBridgeTestConfigurator.bbj::RestBridgeTestConfigurator
+
+use com.basiscomponents.db.ResultSet
+
+use java.io.File
+use java.util.HashMap
+use java.util.UUID
+
+use org.apache.http.HttpResponse
+use org.apache.http.client.HttpClient
+use org.apache.http.client.utils.URIBuilder
+use org.apache.http.client.methods.HttpGet
+use org.apache.http.util.EntityUtils
+
+rem /**
+rem  * Tests the session cleanup: on every way a worker ends, the RestBridge must
+rem  *
+rem  *   1. remove all global namespace values it created for the session
+rem  *      (all keys starting with the session id), and
+rem  *   2. call ON_CLEANUP of the authentication program exactly once, so that the
+rem  *      application can remove its own values.
+rem  *
+rem  * The test authentication program test/auth/TestAuthenticate.bbj creates
+rem  * ses$ + "_RBTEST_APPVALUE" in AUTHENTICATION, removes it in ON_CLEANUP and counts
+rem  * the ON_CLEANUP calls in "RBTEST_CLEANUP_" + ses$.
+rem  *
+rem  * Every test uses its own Bearer token, so it gets its own worker.
+rem  */
+class public TestSessionCleanup
+
+    rem the RestBridge used by most tests: short idle and servlet timeouts
+    field private RestBridgeTestConfigurator bridge!
+
+    field private HttpClient client!
+    field private String token!
+    field private BBjString lastBody$
+
+    rem @BeforeClass
+    method public void classSetUp()
+        declare HashMap params!
+
+        params! = new HashMap()
+        params!.put("REST_TIMEOUT", "3")
+        params!.put("REST_SERVLET_TIMEOUT", "3")
+        params!.put("REST_KILL_WORKER_AT_TIMEOUT", "0")
+
+        #bridge! = new RestBridgeTestConfigurator()
+        #bridge!.setupTestRestBridge(1, params!)
+    methodend
+
+    rem @AfterClass
+    method public void classTearDown()
+        #bridge!.removeTestRestBridge()
+    methodend
+
+    rem @Before
+    method public void setup()
+        #client! = #bridge!.getHttpClient()
+        #token! = "rbtest-cleanup-" + UUID.randomUUID().toString()
+    methodend
+
+    rem /**
+    rem  * RestBCAdapter.bbj::CLEANUP_SESSION, the entry point RestBridge.bbj uses for a
+    rem  * dead worker, removes the bridge's keys and calls ON_CLEANUP. Calling it twice
+    rem  * must not fail.
+    rem  */
+    rem @Test
+    method public void testCleanupSessionEntryPoint()
+        declare String directory!
+
+        directory! = #bridge!.getRestBridgeDirectory()
+        adapterpgm$ = new File(directory!, "RestBCAdapter.bbj").getAbsolutePath()
+        authpgm$ = new File(directory!, "test/auth/TestAuthenticate.bbj").getAbsolutePath()
+
+        ses$ = "rbtest-direct-" + UUID.randomUUID().toString()
+        ns! = BBjAPI().getGlobalNamespace()
+        ns!.setValue(ses$ + "_REQUEST", "")
+        ns!.setValue(ses$ + "_RESPONSE", "")
+        ns!.setValue(ses$ + "_REQUEST_SEM", new java.util.concurrent.Semaphore(0))
+        ns!.setValue(ses$ + "_RESPONSE_SEM", new java.util.concurrent.Semaphore(0))
+        ns!.setValue(ses$ + "_SERVLET_PARAMETERS", new HashMap())
+        ns!.setValue(ses$ + "_OUTPUT_HANDLER", "x")
+        ns!.setValue(ses$ + "_INPUT_HANDLER", "x")
+        ns!.setValue(ses$ + "_THREAD", "x")
+        ns!.setValue(ses$ + "_RBTEST_APPVALUE", "x")
+
+        call adapterpgm$ + "::CLEANUP_SESSION", ses$, authpgm$
+
+        leftover$ = #leftoverKeys(ses$)
+        count1 = #cleanupCount(ses$)
+
+        rem a second call finds nothing to remove and must not fail
+        call adapterpgm$ + "::CLEANUP_SESSION", ses$, authpgm$
+        count2 = #cleanupCount(ses$)
+        #forget(ses$)
+
+        Assert.Equals(leftover$, "")
+        Assert.Equals(count1, 1)
+        Assert.Equals(count2, 2)
+    methodend
+
+    rem /**
+    rem  * The worker gets no request within REST_TIMEOUT and ends itself.
+    rem  */
+    rem @Test
+    method public void testIdleTimeoutCleanup()
+        ses$ = #startWorker(#bridge!, #token!)
+
+        ns! = BBjAPI().getGlobalNamespace()
+        semaphore! = null()
+        semaphore! = ns!.getValue(ses$ + "_REQUEST_SEM", err=*next)
+        appValue! = null()
+        appValue! = ns!.getValue(ses$ + "_RBTEST_APPVALUE", err=*next)
+
+        rem REST_TIMEOUT is 3 seconds
+        leftover$ = #waitForCleanup(ses$, 15)
+        count = #cleanupCount(ses$)
+        #forget(ses$)
+
+        rem the worker was running and AUTHENTICATION created the app value
+        Assert.IsNotNull(semaphore!)
+        Assert.IsNotNull(appValue!)
+
+        Assert.Equals(leftover$, "")
+        Assert.Equals(count, 1)
+    methodend
+
+    rem /**
+    rem  * The BC throws an error: the worker answers with the error, waits 10 seconds
+    rem  * (FIN_WAIT) and ends through execerr.
+    rem  */
+    rem @Test
+    method public void testErrorExitCleanup()
+        ses$ = #startWorker(#bridge!, #token!)
+
+        status = #get(#bridge!, #token!, "ERROR")
+
+        leftover$ = #waitForCleanup(ses$, 25)
+        count = #cleanupCount(ses$)
+        #forget(ses$)
+
+        Assert.Equals(status <> 200, 1)
+        Assert.Equals(leftover$, "")
+        Assert.Equals(count, 1)
+    methodend
+
+    rem /**
+    rem  * REST_MAX_WORKER_RECYCLECOUNT=1: the worker ends after its first request.
+    rem  * Before the change, this exit called ON_CLEANUP but left the bridge's keys.
+    rem  */
+    rem @Test
+    method public void testMaxRecycleCountCleanup()
+        declare HashMap params!
+        declare RestBridgeTestConfigurator recycleBridge!
+
+        params! = new HashMap()
+        params!.put("REST_TIMEOUT", "60")
+        params!.put("REST_MAX_WORKER_RECYCLECOUNT", "1")
+        recycleBridge! = new RestBridgeTestConfigurator()
+        recycleBridge!.setupTestRestBridge(1, params!)
+
+        ses$ = #startWorker(recycleBridge!, #token!)
+
+        leftover$ = #waitForCleanup(ses$, 10)
+        count = #cleanupCount(ses$)
+        #forget(ses$)
+
+        recycleBridge!.removeTestRestBridge()
+
+        Assert.Equals(leftover$, "")
+        Assert.Equals(count, 1)
+    methodend
+
+    rem /**
+    rem  * The worker dies without running its own cleanup (RELEASE in the BC). The servlet
+    rem  * runs into REST_SERVLET_TIMEOUT, sees that the worker thread is dead and calls
+    rem  * RestBCAdapter.bbj::CLEANUP_SESSION. Before the change, ON_CLEANUP never ran
+    rem  * here and the application's values were left behind.
+    rem  */
+    rem @Test
+    method public void testDeadWorkerCleanup()
+        ses$ = #startWorker(#bridge!, #token!)
+
+        rem REST_SERVLET_TIMEOUT is 3 seconds
+        status = #get(#bridge!, #token!, "RELEASE")
+
+        rem the servlet cleans up before it answers, so there is nothing to wait for
+        leftover$ = #waitForCleanup(ses$, 2)
+        count = #cleanupCount(ses$)
+        #forget(ses$)
+
+        Assert.Equals(status <> 200, 1)
+        Assert.Equals(leftover$, "")
+        Assert.Equals(count, 1)
+    methodend
+
+    rem /**
+    rem  * REST_KILL_WORKER_AT_TIMEOUT=1 with a worker that is busy past REST_SERVLET_TIMEOUT.
+    rem  *
+    rem  * Thread.stop() throws UnsupportedOperationException on Java 20 and later, and
+    rem  * RestBridge.bbj swallows it with err=*next, so the worker may not be killed.
+    rem  * The test therefore checks what holds with and without a working kill:
+    rem  *
+    rem  *   1. right after the timeout response, the RestBridge's own keys are gone
+    rem  *      (only the application's value may still exist while the worker runs),
+    rem  *   2. once the worker has ended (killed, or after its BC returned and its idle
+    rem  *      timeout ran out), nothing is left and ON_CLEANUP ran exactly once.
+    rem  *
+    rem  * ON_CLEANUP must not run while the worker is still alive, because it would
+    rem  * remove values the worker may still use.
+    rem  */
+    rem @Test
+    method public void testKillWorkerAtTimeoutCleanup()
+        declare HashMap params!
+        declare RestBridgeTestConfigurator killBridge!
+
+        params! = new HashMap()
+        params!.put("REST_TIMEOUT", "3")
+        params!.put("REST_SERVLET_TIMEOUT", "3")
+        params!.put("REST_KILL_WORKER_AT_TIMEOUT", "1")
+        killBridge! = new RestBridgeTestConfigurator()
+        killBridge!.setupTestRestBridge(1, params!)
+
+        ses$ = #startWorker(killBridge!, #token!)
+
+        rem the BC sleeps 20 seconds, the servlet gives up after 3
+        status = #get(killBridge!, #token!, "SLEEP")
+
+        rem 1. the servlet removed the bridge's keys before it answered
+        bridgeLeftover$ = #withoutAppValue(#leftoverKeys(ses$))
+
+        rem 2. a worker that was not killed ends 20 s (BC) + 3 s (REST_TIMEOUT) later
+        leftover$ = #waitForCleanup(ses$, 40)
+        count = #cleanupCount(ses$)
+        #forget(ses$)
+
+        killBridge!.removeTestRestBridge()
+
+        Assert.Equals(status <> 200, 1)
+        Assert.Equals(bridgeLeftover$, "")
+        Assert.Equals(leftover$, "")
+        Assert.Equals(count, 1)
+    methodend
+
+    rem /**
+    rem  * Removes "_RBTEST_APPVALUE", the application's value, from a list of
+    rem  * leftover keys as #leftoverKeys returns it.
+    rem  */
+    method private BBjString withoutAppValue(BBjString leftover$)
+        result$ = ""
+        rest$ = leftover$
+
+        while rest$ <> ""
+            p = pos("," = rest$)
+            if p then
+                key$ = rest$(1, p - 1)
+                rest$ = rest$(p + 1)
+            else
+                key$ = rest$
+                rest$ = ""
+            endif
+
+            if key$ <> "_RBTEST_APPVALUE" then
+                result$ = result$ + iff(result$ = "", "", ",") + key$
+            endif
+        wend
+
+        methodret result$
+    methodend
+
+    rem /**
+    rem  * Sends a GET to the WorkerControlBC and returns the worker's session id.
+    rem  */
+    method private BBjString startWorker(RestBridgeTestConfigurator bridge!, String token!)
+        declare ResultSet rs!
+
+        status = #get(bridge!, token!, "")
+        Assert.Equals(status, 200)
+
+        rs! = ResultSet.fromJson(#lastBody$)
+        methodret rs!.get(0).getFieldAsString("SESSIONID")
+    methodend
+
+    rem /**
+    rem  * Sends GET /WorkerControl[?ACTION=action$] and returns the HTTP status.
+    rem  * The response body is kept in #lastBody$.
+    rem  */
+    method private BBjNumber get(RestBridgeTestConfigurator bridge!, String token!, BBjString action$)
+        declare URIBuilder uriBuilder!
+        declare HttpGet request!
+        declare HttpResponse response!
+
+        uriBuilder! = bridge!.getURIBuilder()
+        uriBuilder!.setPath(bridge!.getRestBridgeMapping() + "WorkerControl")
+        if action$ <> "" then
+            uriBuilder!.setParameter("ACTION", action$)
+        endif
+
+        request! = new HttpGet(uriBuilder!.build())
+        request!.setHeader("Authorization", "Bearer " + token!)
+        request!.setHeader("Accept", "application/json")
+
+        response! = #client!.execute(request!)
+        status = response!.getStatusLine().getStatusCode()
+        #lastBody$ = ""
+        if response!.getEntity() <> null() then
+            #lastBody$ = EntityUtils.toString(response!.getEntity(), "UTF-8")
+        endif
+
+        methodret status
+    methodend
+
+    rem /**
+    rem  * Waits up to seconds for the session to be cleaned up: no key starting with
+    rem  * ses$ is left and ON_CLEANUP ran. Returns the keys that are left ("" if none).
+    rem  */
+    method private BBjString waitForCleanup(BBjString ses$, BBjNumber seconds)
+        deadline = System.currentTimeMillis() + seconds * 1000
+
+        while 1
+            leftover$ = #leftoverKeys(ses$)
+            if leftover$ = "" and #cleanupCount(ses$) > 0 then
+                break
+            endif
+
+            if System.currentTimeMillis() > deadline then
+                break
+            endif
+
+            java.lang.Thread.sleep(250)
+        wend
+
+        methodret leftover$
+    methodend
+
+    rem /**
+    rem  * Returns the global namespace keys starting with ses$, comma separated.
+    rem  */
+    method private BBjString leftoverKeys(BBjString ses$)
+        declare BBjVector keys!
+
+        keys! =BBjAPI().getGlobalNamespace().getKeys()
+        leftover$ = ""
+
+        for i = 0 to keys!.size() - 1
+            key$ = str(keys!.getItem(i))
+            if pos(ses$ = key$) = 1 then
+                leftover$ = leftover$ + iff(leftover$ = "", "", ",") + key$(len(ses$) + 1)
+            endif
+        next i
+
+        methodret leftover$
+    methodend
+
+    rem /**
+    rem  * Returns how often ON_CLEANUP ran for the session.
+    rem  */
+    method private BBjNumber cleanupCount(BBjString ses$)
+        count = 0
+        count = num(str(BBjAPI().getGlobalNamespace().getValue("RBTEST_CLEANUP_" + ses$, err=*next)), err=*next)
+        methodret count
+    methodend
+
+    rem /**
+    rem  * Removes the ON_CLEANUP counter of the session.
+    rem  */
+    method private void forget(BBjString ses$)
+        BBjAPI().getGlobalNamespace().removeValue("RBTEST_CLEANUP_" + ses$, err=*next)
+    methodend
+
+classend

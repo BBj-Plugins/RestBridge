@@ -4,3 +4,5 @@
 .project
 config.bbx
 test/example-bcs/bridgeerrlog.txt
+ExampleBCs/bridgeerrlog.txt
+compose.yml

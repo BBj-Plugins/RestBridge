@@ -24,7 +24,7 @@ class public CustomTrafficLogger
     method public void classSetUp()
         rem Setup the test RestBridge
         #configurator! = new RestBridgeTestConfigurator()
-        #configurator!.setupTestRestBridgeWithCustomTrafficLogger()
+        #configurator!.setupTestRestBridge("REST_TRAFFIC_LOGGER", "RestBridge/test/logger/CustomTrafficLogger.bbj")
     methodend
     
     rem @AfterClass

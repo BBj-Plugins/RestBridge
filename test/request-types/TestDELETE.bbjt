@@ -11,6 +11,9 @@ use org.apache.http.client.HttpClient
 use org.apache.http.client.utils.URIBuilder
 use org.apache.http.client.methods.HttpDelete
 
+use org.apache.http.client.entity.EntityBuilder
+use org.apache.http.HttpEntity
+
 
 rem WARNING - The org.apache.http.methods.HttpDelete doesn't support a body in the request therefore the testing of the DELETE
 rem WARNING - request will be performed on the Postman collection added to this project's test directory  
@@ -72,6 +75,62 @@ class public TestDELETE
         
         rem verify that the request was executed successfully
         Assert.Equals(response!.getStatusLine().getStatusCode(), 204)
+
+        rem a 204 must not carry a body
+        Assert.IsNull(response!.getEntity())
+        contentLength! = response!.getFirstHeader("Content-Length")
+        if contentLength! <> null() then
+            Assert.Equals(contentLength!.getValue(), "0")
+        endif
     methodend
-        
+
+    rem /**
+    rem  * DELETE through a BC that implements remove(ResultSet), so RestBCAdapter does not
+    rem  * fall back to remove(DataRow) row by row. Must answer 204 without a body (bug report:
+    rem  * the adapter put a null ResultSet into the answer, and RestBridge answered 500).
+    rem  */
+    rem @Test
+    method public void testRemoveResultSet()
+        declare DataRow row!
+        row! = new DataRow()
+        row!.setFieldValue("CUST_NUM","001235")
+        row!.setFieldValue("FIRST_NAME","Tester")
+        row!.setFieldValue("LAST_NAME","Mc. Bulk face")
+        #chileCustomerBC!.write(row!)
+
+        namespace! = BBjAPI().getGlobalNamespace()
+        namespace!.removeValue("REMOVE_RESULTSET_CALLED", err=*next)
+
+        rem no request body: the adapter builds the ResultSet for remove(ResultSet) from the key in the URL
+        #uriBuilder!.setPath(#configurator!.getRestBridgeMapping() + "ChileCustomerBulkRemove/001235")
+
+        declare HttpDelete request!
+        request! = #configurator!.getRequestDELETE(#uriBuilder!)
+        request!.setHeader("accept", "application/json")
+
+        declare HttpResponse response!
+        response! = #client!.execute(request!)
+
+        rem the BC's remove(ResultSet) was used, not the row-by-row remove(DataRow) fallback
+        called = 0
+        called = num(namespace!.getValue("REMOVE_RESULTSET_CALLED", err=*next), err=*next)
+        namespace!.removeValue("REMOVE_RESULTSET_CALLED", err=*next)
+        Assert.Equals(called, 1)
+
+        rem a successful DELETE answers 204 without a body
+        Assert.Equals(response!.getStatusLine().getStatusCode(), 204)
+        Assert.IsNull(response!.getEntity())
+        contentLength! = response!.getFirstHeader("Content-Length")
+        if contentLength! <> null() then
+            Assert.Equals(contentLength!.getValue(), "0")
+        endif
+
+        rem the record is gone
+        declare DataRow filter!
+        filter! = new DataRow()
+        filter!.setFieldValue("CUST_NUM","001235")
+        #chileCustomerBC!.setFilter(filter!)
+        Assert.Equals(#chileCustomerBC!.retrieve().size(), 0)
+    methodend
+
 classend
